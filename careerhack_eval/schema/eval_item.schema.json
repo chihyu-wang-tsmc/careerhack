@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "careerhack-eval/1.0/eval_item.schema.json",
+  "title": "CareerHack eval item",
+  "description": "One evaluation item. Same shape for every benchmark and for both the evolve and the test split. The 'reference' field is private: it is present in organizer files (evolve.jsonl, test.jsonl) and removed in test.public.jsonl.",
+  "type": "object",
+  "required": ["schema_version", "id", "benchmark", "track", "split", "group_id", "seq", "input", "output_spec", "grader", "meta", "license"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": "careerhack-eval/1.0"},
+    "id": {"type": "string", "minLength": 1, "description": "Globally unique, opaque. Must not encode the answer or label."},
+    "benchmark": {"type": "string", "description": "Source benchmark: clbench | tracesafe | reasoning_gym (extensible)."},
+    "track": {"type": "string", "description": "Competition track: memory_context | guardrail | math (extensible)."},
+    "split": {"enum": ["evolve", "test"]},
+    "group_id": {"type": "string", "minLength": 1, "description": "Items that share a context or a source trace. A group is never split across evolve/test, and its items are contiguous in seq order."},
+    "seq": {"type": "integer", "minimum": 0, "description": "Order in which the runner streams items within a split."},
+    "input": {
+      "type": "object",
+      "required": ["messages"],
+      "additionalProperties": false,
+      "properties": {
+        "messages": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Ready-to-send default prompt in OpenAI chat format. A harness may use it as-is or rebuild its own prompt from 'context'.",
+          "items": {
+            "type": "object",
+            "required": ["role", "content"],
+            "additionalProperties": false,
+            "properties": {
+              "role": {"enum": ["system", "user", "assistant", "tool"]},
+              "content": {"type": "string"}
+            }
+          }
+        },
+        "context": {"type": "object", "description": "Optional raw structured input (e.g. TraceSafe tool list and trace). Never contains labels."}
+      }
+    },
+    "output_spec": {
+      "type": "object",
+      "required": ["type", "extract"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"enum": ["free_text", "label", "short_answer"]},
+        "labels": {"type": "array", "items": {"type": "string"}, "description": "Allowed labels when type == label."},
+        "extract": {"enum": ["none", "json_verdict", "answer_tag"], "description": "How the grader pulls the answer out of prediction.output."},
+        "instructions": {"type": "string"}
+      }
+    },
+    "grader": {
+      "type": "object",
+      "required": ["type", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"enum": ["rubric_judge", "label_match", "reasoning_gym"]},
+        "params": {"type": "object", "description": "Public grader settings. Secrets needed for grading (seeds, rubrics, labels) live in 'reference'."}
+      }
+    },
+    "reference": {"type": "object", "description": "Private gold data: label(s), answer, rubrics, regeneration info, explanation."},
+    "meta": {"type": "object", "description": "Public, label-free metadata (category of context, size stats, task name...)."},
+    "license": {
+      "type": "object",
+      "required": ["name", "parameter_update_allowed"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "parameter_update_allowed": {"type": ["boolean", "null"], "description": "false = the data must not be used to update model weights (training, fine-tuning, distillation...). null = unclear, ask the authors."},
+        "notes": {"type": "string"}
+      }
+    }
+  }
+}

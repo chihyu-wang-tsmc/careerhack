@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "careerhack-eval/1.0/feedback.schema.json",
+  "title": "CareerHack grading feedback",
+  "description": "Grader result for one prediction. In evolve mode the runner hands it to harness.learn() trimmed to the configured feedback_level; in test mode it is only written to the score report.",
+  "type": "object",
+  "required": ["id", "benchmark", "score", "feedback_level"],
+  "properties": {
+    "id": {"type": "string"},
+    "benchmark": {"type": "string"},
+    "score": {"type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "null = not graded yet (e.g. rubric judge not configured)."},
+    "correct": {"type": ["boolean", "null"]},
+    "parsed": {"type": ["string", "null"], "description": "What the grader extracted from prediction.output."},
+    "feedback_level": {"enum": ["score", "reference", "full"], "description": "score: score/correct/parsed only. reference: + gold label/answer/rubrics. full: + details (rubric status, judge rationale, explanation)."},
+    "reference": {"type": "object"},
+    "details": {"type": "object"}
+  }
+}

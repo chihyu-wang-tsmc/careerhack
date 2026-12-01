@@ -1,0 +1,6 @@
+# converted data and run outputs (large; TraceSafe ApiKeyLeak contains fake secrets)
+careerhack_eval/data/
+careerhack_eval/runs/
+__pycache__/
+*.pyc
+.env

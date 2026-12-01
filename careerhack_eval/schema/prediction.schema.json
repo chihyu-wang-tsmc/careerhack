@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "careerhack-eval/1.0/prediction.schema.json",
+  "title": "CareerHack harness prediction",
+  "description": "What a harness returns for one item, in both evolve and inference mode. Only 'output' is graded.",
+  "type": "object",
+  "required": ["id", "output"],
+  "properties": {
+    "id": {"type": "string", "description": "eval_item.id"},
+    "output": {"type": "string", "description": "Final answer text handed to the grader (free text, a JSON verdict, or text containing <answer>...</answer>)."},
+    "raw": {"type": "string", "description": "Optional full model output before post-processing."},
+    "usage": {
+      "type": "object",
+      "properties": {
+        "model_calls": {"type": "integer", "minimum": 0},
+        "prompt_tokens": {"type": "integer", "minimum": 0},
+        "completion_tokens": {"type": "integer", "minimum": 0},
+        "wall_time_s": {"type": "number", "minimum": 0}
+      }
+    },
+    "harness": {"type": "object", "description": "Free-form: harness name, version, memory size..."},
+    "trace": {"type": "array", "description": "Optional harness steps (retrieval, tool calls, self-checks) for analysis."}
+  }
+}
