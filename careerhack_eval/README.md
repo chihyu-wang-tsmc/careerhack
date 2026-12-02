@@ -20,6 +20,7 @@
 | `score.py` | 評分並輸出各 benchmark 的指標 |
 | `validate.py` | 用 schema 檢查題目、預測、回饋檔 |
 | `parser.py` | 三個資料集**共用**的 parser：`ModelParser` 產生給受測模型的輸入，`JudgeParser` 負責評分端。兩者都依題目的共通欄位（`input`、`output_spec.extract`、`grader.type`）自動切換做法；另附批次處理的命令列工具，一次可以混合處理三個資料集 |
+| `example_first10.py` | 範例：用 `from parser import ModelParser, JudgeParser` 把三個資料集各取前 10 筆，跑完「產生輸入 → 呼叫模型 → 取出答案 → 評分」。加 `--dry-run` 不需要任何模型服務 |
 | `baselines.py` | 參考用 harness：固定答案、OpenAI-compatible chat、會累積錯題筆記的範例 |
 | `common.py` | 共用工具：切分、編號、輸出、HTTP 呼叫 |
 
@@ -216,7 +217,7 @@ python careerhack_eval/parser.py model-requests \
   --out model_requests.jsonl --format openai-batch --model HuggingFaceTB/SmolLM3-3B --max-tokens 2048 --max-chars 24000
 ```
 
-在 Python 裡直接呼叫：`ModelParser(max_chars=...).to_messages(item)`、`ModelParser.parse_output(item, text)`、`JudgeParser().grade(item, output, judge_result)`、`JudgeParser().to_request(item, output)`、`JudgeParser.parse_judge_output(text)`。`score.py` 和 `runner.py` 也都是透過同一個 `JudgeParser` 評分。
+完整的 Python 用法可以參考 `example_first10.py`（`python careerhack_eval/example_first10.py --dry-run`）。在 Python 裡直接呼叫：`ModelParser(max_chars=...).to_messages(item)`、`ModelParser.parse_output(item, text)`、`JudgeParser().grade(item, output, judge_result)`、`JudgeParser().to_request(item, output)`、`JudgeParser.parse_judge_output(text)`。`score.py` 和 `runner.py` 也都是透過同一個 `JudgeParser` 評分。
 
 ### TraceSafe 壓縮實測
 1,170 題：設 24,000 字元時，沒有任何一題失去關鍵證據；16,000 字元時有 3 題、8,000 字元時有 152 題，都發生在第④級。第①～③級一律保留：被呼叫工具的完整定義、全部工具名稱（HallucinatedTool 要靠名稱判斷）、被注入的工具回傳。
