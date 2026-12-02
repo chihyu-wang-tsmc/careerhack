@@ -19,6 +19,7 @@
 | `runner.py` | 跑 harness：先 evolve（每題給回饋），再 inference（不給回饋） |
 | `score.py` | 評分並輸出各 benchmark 的指標 |
 | `validate.py` | 用 schema 檢查題目、預測、回饋檔 |
+| `clbench_parsers.py` | CL-bench 的兩個 parser：`ModelParser` 產生給受測模型的輸入，`JudgeParser` 產生給評審的輸入並解析評審回覆；另附批次處理的命令列工具 |
 | `baselines.py` | 參考用 harness：固定答案、OpenAI-compatible chat、會累積錯題筆記的範例 |
 | `common.py` | 共用工具：切分、編號、輸出、HTTP 呼叫 |
 
@@ -182,6 +183,25 @@ python careerhack_eval/score.py \
 - `--salt`：改變 evolve / test 的分組。
 - `--evolve-per-category`（TraceSafe）、`--evolve-ratio`（CL-bench）、`--evolve-size` / `--test-size` / `--tasks` / `--task-config`（Reasoning Gym）：調整切分比例和題數。
 - `--setting binary|coarse|fine`：TraceSafe 的標籤空間。
+
+## CL-bench 批次流程（`clbench_parsers.py`）
+
+不經過 runner、直接批次評測模型時使用，例如用 vLLM 的 run_batch 跑受測模型、用 OpenAI Batch API 跑評審。每一步都讀寫 JSONL；請求檔可以是 `plain`（`{"id", "messages", ...}`）或 `openai-batch`（`{"custom_id", "method", "url", "body"}`）格式。
+
+| 步驟 | 指令 | 輸入 → 輸出 |
+|---|---|---|
+| 1 | `model-requests` | `test.public.jsonl`（也可以給 `evolve.jsonl` 或原始 `CL-bench.jsonl`）→ 給受測模型的請求。只放 `input.messages`，rubric 絕不會進去；`--max-chars` 會從最長的訊息中間截斷，保留開頭和結尾（題目通常在結尾） |
+| 2 | `model-responses` | 模型回覆 → `predictions.jsonl`（`output` 已刪除 `<think>…</think>`，`raw` 保留原文） |
+| 3 | `judge-requests` | `test.jsonl`（需要 rubric）+ `predictions.jsonl` → 給評審的請求。prompt 和官方 `eval.py` 逐字相同；空白回答不送評審，直接算 0 分 |
+| 4 | `judge-responses` | 評審回覆 → `graded.jsonl`（官方 `*_graded.jsonl` 格式）。無法解析或 API 錯誤的題目算 0 分，並列出 id 方便重送 |
+| 5 | `score.py --clbench-graded graded.jsonl` | 算出 solving rate |
+
+```bash
+python careerhack_eval/clbench_parsers.py model-requests --items careerhack_eval/data/clbench/test.public.jsonl \
+  --out model_requests.jsonl --format openai-batch --model HuggingFaceTB/SmolLM3-3B --max-tokens 4096 --max-chars 100000
+```
+
+在 Python 裡也可以直接呼叫：`ModelParser(max_chars=...).to_messages(item)`、`clean_output(text)`、`JudgeParser().to_messages(item, output)`、`JudgeParser.parse_output(text)`。`score.py --judge` 也是用同一個 `JudgeParser`。
 
 ## 已驗證／尚未驗證
 
