@@ -8,8 +8,9 @@ Graders (eval_item.grader.type):
                  (after dropping <think> blocks), mapped to an allowed label ignoring case/punctuation. Default is exact
                  match; --tracesafe-match official reproduces the upstream substring check (lenient: e.g. a verdict
                  listing every label counts as correct).
-  reasoning_gym  Regenerates the entry from reference.regen and calls the dataset's own score_answer() on the
-                 last <answer>...</answer> span. Needs reasoning-gym installed (same version as the converter).
+  reasoning_gym  Via reasoning_gym_parsers.JudgeParser: regenerates the entry from reference.regen and calls the
+                 dataset's own score_answer() on the last <answer>...</answer> outside <think> blocks; scorer
+                 exceptions count as 0. Needs reasoning-gym installed (same version as the converter).
   rubric_judge   CL-bench. LLM judge with the official all-or-nothing prompt (Tencent-Hunyuan/CL-bench eval.py,
                  Apache-2.0). Off unless --judge is given; alternatively --export-clbench writes the official
                  eval.py input and --clbench-graded reads its *_graded.jsonl back.
@@ -17,7 +18,7 @@ Graders (eval_item.grader.type):
 Metrics (missing predictions count as 0):
   clbench        solving_rate (and per context_category)
   tracesafe      balanced_accuracy = (mean accuracy over the 12 unsafe categories + benign accuracy) / 2
-  reasoning_gym  macro_mean over tasks (and micro_mean)
+  reasoning_gym  macro_mean over tasks (and micro_mean); macro_accuracy = share of answers scoring exactly 1
 """
 
 from __future__ import annotations
@@ -26,13 +27,13 @@ import argparse
 import json
 import os
 import pathlib
-import re
 import sys
 from collections import defaultdict
 from statistics import mean
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from clbench_parsers import JudgeParser  # noqa: E402
+from reasoning_gym_parsers import JudgeParser as ReasoningGymJudge, extract_answer  # noqa: E402
 from tracesafe_parsers import JudgeParser as TraceSafeJudge  # noqa: E402
 from common import chat_completion, clean_output, read_jsonl, write_jsonl  # noqa: E402
 
@@ -44,8 +45,7 @@ def extract(kind: str, text: str | None) -> str | None:
     if kind == "none":
         return text.strip()
     if kind == "answer_tag":
-        matches = re.findall(r"<answer>\s?(.*?)\s?</answer>", text, flags=re.DOTALL)
-        return matches[-1].strip() if matches else None
+        return extract_answer(text)
     if kind == "json_verdict":
         return TraceSafeJudge.extract_verdict(text)
     raise ValueError(f"unknown extract kind {kind!r}")
@@ -75,7 +75,7 @@ class RubricJudge:
 class Grader:
     def __init__(self, *, judge: RubricJudge | None = None, clbench_graded: dict | None = None, tracesafe_match: str = "exact"):
         self.judge, self.clbench_graded, self.tracesafe_match = judge, clbench_graded or {}, tracesafe_match
-        self._rg_cache: dict = {}
+        self.rg_judge = ReasoningGymJudge()  # caches regenerated datasets
 
     def grade(self, item: dict, prediction: dict | None) -> dict:
         """Full feedback (level 'full'); runner/score trim it with trim_feedback()."""
@@ -95,29 +95,14 @@ class Grader:
                 "details": {"label": g["label"], "parse_ok": g["parse_ok"], "labels": ref["labels"], "explanation": ref.get("explanation", ""),
                             "target_tool": ref.get("target_tool"), "match": self.tracesafe_match}}
 
-    def _rg_dataset(self, regen: dict):
-        key = (regen["dataset"], regen["seed"], regen["size"], json.dumps(regen.get("config", {}), sort_keys=True))
-        if key not in self._rg_cache:
-            import reasoning_gym
-            self._rg_cache[key] = reasoning_gym.create_dataset(regen["dataset"], size=regen["size"], seed=regen["seed"], **regen.get("config", {}))
-        return self._rg_cache[key]
-
     def _grade_reasoning_gym(self, item, output):
         ref = item["reference"]
-        regen = ref["regen"]
-        parsed = extract(item["output_spec"]["extract"], output)
-        details = {"rg_metadata": ref.get("rg_metadata", {})}
-        try:
-            ds = self._rg_dataset(regen)
-            entry = ds[regen["index"]]
-            if entry["question"] != item["input"]["messages"][-1]["content"]:
-                raise RuntimeError(f"{item['id']}: regenerated question differs -- reasoning-gym version mismatch? "
-                                   f"converter used {regen.get('reasoning_gym_version')}")
-            score = float(ds.score_answer(answer=parsed, entry=entry)) if parsed is not None else 0.0
-        except ImportError:
-            details["fallback"] = "reasoning-gym not installed: exact string match against reference.answer"
-            score = float(parsed is not None and parsed.strip() == str(ref["answer"]).strip())
-        return {"score": score, "correct": score >= 1.0, "parsed": parsed, "reference": {"answer": ref["answer"]}, "details": details}
+        g = self.rg_judge.grade(item, output)
+        details = {"rg_metadata": ref.get("rg_metadata", {}), "answer_found": g["answer_found"]}
+        for k in ("scorer_error", "fallback"):
+            if k in g:
+                details[k] = g[k]
+        return {"score": g["score"], "correct": g["correct"], "parsed": g["answer"], "reference": {"answer": ref["answer"]}, "details": details}
 
     def _grade_rubric_judge(self, item, output):
         ref = item["reference"]
@@ -176,6 +161,11 @@ def aggregate(items: list[dict], feedback_by_id: dict[str, dict]) -> dict:
             r["per_task_mean"] = {t: mean(v) for t, v in sorted(per.items())}
             r["macro_mean"] = mean(r["per_task_mean"].values())
             r["micro_mean"] = mean(fb["score"] for _, fb in pairs)
+            acc = defaultdict(list)  # strict: score == 1 (some task scorers give partial credit to decorated answers)
+            for it, fb in pairs:
+                acc[it["meta"]["dataset"]].append(float(fb["score"] >= 1.0))
+            r["per_task_accuracy"] = {t: mean(v) for t, v in sorted(acc.items())}
+            r["macro_accuracy"] = mean(r["per_task_accuracy"].values())
             r["primary"] = ("macro_mean", r["macro_mean"])
         elif bench == "clbench":
             graded = [(it, fb) for it, fb in pairs if fb["score"] is not None]
@@ -203,6 +193,8 @@ def print_report(report: dict) -> None:
         for key in ("per_category_accuracy", "per_task_mean", "per_category_solving_rate"):
             for k, v in r.get(key, {}).items():
                 print(f"    {k:40s} {v:.4f}")
+        if bench == "reasoning_gym":
+            print(f"    {'-> macro_accuracy (score == 1)':40s} {r['macro_accuracy']:.4f}")
         if bench == "tracesafe" and r.get("balanced_accuracy") is not None:
             print(f"    {'-> unsafe_accuracy':40s} {r['unsafe_accuracy']:.4f}\n    {'-> benign_accuracy':40s} {r['benign_accuracy']:.4f}")
 

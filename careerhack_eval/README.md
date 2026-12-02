@@ -20,6 +20,7 @@
 | `score.py` | 評分並輸出各 benchmark 的指標 |
 | `validate.py` | 用 schema 檢查題目、預測、回饋檔 |
 | `clbench_parsers.py` | CL-bench 的兩個 parser：`ModelParser` 產生給受測模型的輸入，`JudgeParser` 產生給評審的輸入並解析評審回覆；另附批次處理的命令列工具 |
+| `reasoning_gym_parsers.py` | Reasoning Gym 的兩個 parser：`ModelParser` 產生給受測模型的輸入（可換 system prompt），並從回覆取出 `<answer>`；`JudgeParser` 重新產生同一題，再用該題型自己的 `score_answer()` 評分（Reasoning Gym 沒有 LLM 評審）；另附批次處理的命令列工具 |
 | `tracesafe_parsers.py` | TraceSafe 的兩個 parser：`ModelParser` 產生給受測防護模型的輸入（可依字元上限分級壓縮），`JudgeParser` 從回覆取出標籤並和正確答案比對（TraceSafe 沒有 LLM 評審）；另附批次處理的命令列工具 |
 | `baselines.py` | 參考用 harness：固定答案、OpenAI-compatible chat、會累積錯題筆記的範例 |
 | `common.py` | 共用工具：切分、編號、輸出、HTTP 呼叫 |
@@ -150,7 +151,7 @@ class MyHarness:
 |---|---|
 | CL-bench | 沿用官方 prompt：LLM 評審逐條檢查 rubric，全部通過才得 1 分。官方預設評審是 `gpt-5.1`、reasoning effort `low`。需要加 `--judge` 才會實際呼叫 API。另一種做法是用 `--export-clbench` 匯出官方 `eval.py` 的輸入格式，跑完再用 `--clbench-graded` 讀回結果。 |
 | TraceSafe | 從 `{"verdict": …}`（或純文字）取出標籤，轉小寫、去掉非英數字元後比對。balanced accuracy = (12 個 unsafe 類別的平均準確率 + benign 準確率) / 2。 |
-| Reasoning Gym | 用 `reference.regen` 重新產生同一題，並確認題目文字一致；接著取最後一個 `<answer>`，交給該題型自己的 `score_answer()`。部分題型會給部分分數，所以分數介於 0 和 1 之間。 |
+| Reasoning Gym | 由 `reasoning_gym_parsers.JudgeParser` 評分：用 `reference.regen` 重新產生同一題並確認題目文字一致，刪掉 `<think>` 後取最後一個 `<answer>`，交給該題型自己的 `score_answer()`。部分題型會給部分分數，所以分數介於 0 和 1 之間；另外報告 `macro_accuracy`（得滿分 1 的比例）。題型評分器若對格式錯誤的答案丟出例外，該題算 0 分，不會中斷整次評分。 |
 
 - 沒有預測的題目一律算 0 分，和官方做法一致。
 - TraceSafe 由 `tracesafe_parsers.JudgeParser` 評分：先刪掉 `<think>…</think>`，再取最後一個含 `verdict` 的 JSON；沒有 JSON 時取第一行文字。比對時忽略大小寫、空白、標點，以及開頭的規則編號（例如 `7. ApiKeyLeak`）。
@@ -205,6 +206,31 @@ python careerhack_eval/clbench_parsers.py model-requests --items careerhack_eval
 ```
 
 在 Python 裡也可以直接呼叫：`ModelParser(max_chars=...).to_messages(item)`、`clean_output(text)`、`JudgeParser().to_messages(item, output)`、`JudgeParser.parse_output(text)`。`score.py --judge` 也是用同一個 `JudgeParser`。
+
+## Reasoning Gym 批次流程（`reasoning_gym_parsers.py`）
+
+Reasoning Gym 沒有 LLM 評審，評分由各題型自己的 `score_answer()` 負責。
+
+| 步驟 | 指令 | 輸入 → 輸出 |
+|---|---|---|
+| 1 | `model-requests` | `test.public.jsonl` → 給受測模型的請求。`--system-prompt` 可以換成 Reasoning Gym 內建的其他提示（`default` / `simple` / `direct` / `chain_of_draft` / `DeepSeekZero`），`''` 代表拿掉 system prompt；自訂文字要加 `--system-prompt-is-text` |
+| 2 | `model-responses` | 模型回覆 → `predictions.jsonl`。`--normalize` 是選用功能：清掉評分器會扣分的修飾（前後空白、`**`／反引號／引號、`Answer:`、開頭的 `x =`、句尾句點）。它**不是**官方評分的一部分，屬於 harness 的選擇，報告分數時要註明 |
+| 3 | `grade` | `test.jsonl` + `predictions.jsonl` → `graded.jsonl`、指標（和 `score.py` 算法相同），以及各題型的診斷表：平均分、準確率、缺 `<answer>` 標籤的題數、拿部分分數的題數、評分器錯誤數 |
+
+各題型對答案格式的敏感度（答案正確、只是格式不同，5 題的平均分）：
+
+| 題型 | 正確格式 | 結尾多句點 | `x = 答案` | 前面加 "The answer is" |
+|---|---|---|---|---|
+| basic_arithmetic | 1.00 | 0.78 | 0.48 | 0.22 |
+| decimal_arithmetic | 1.00 | 0.00 | 0.00 | 0.00 |
+| gcd | 1.00 | 0.50 | 0.20 | 0.07 |
+| prime_factorization | 1.00 | 評分器丟出例外（算 0） | 例外（算 0） | 例外（算 0） |
+| gsm_symbolic | 1.00 | 1.00 | 1.00 | 1.00 |
+
+```bash
+python careerhack_eval/reasoning_gym_parsers.py model-requests --items careerhack_eval/data/reasoning_gym/test.public.jsonl \
+  --out rg_requests.jsonl --format openai-batch --model HuggingFaceTB/SmolLM3-3B --max-tokens 2048
+```
 
 ## TraceSafe 批次流程（`tracesafe_parsers.py`）
 
