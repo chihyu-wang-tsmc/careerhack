@@ -30,16 +30,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
-from statistics import median
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import read_jsonl, write_jsonl  # noqa: E402
+from common import (  # noqa: E402  (clean_output is re-exported for existing imports)
+    chars_summary, clean_output, read_jsonl, read_responses, request_line, responses_to_predictions, write_jsonl,
+)
 
 DEFAULT_JUDGE_MODEL = "gpt-5.1"
 DEFAULT_REASONING_EFFORT = "low"
-CHAT_URL = "/v1/chat/completions"
 
 # Reproduced from Tencent-Hunyuan/CL-bench eval.py (Apache-2.0, Copyright (C) 2026 Tencent).
 JUDGE_PROMPT = (
@@ -77,22 +76,7 @@ JUDGE_PROMPT = (
     "}}\n"
 )
 
-_THINK_BLOCK = re.compile(r"<think>.*?</think>", flags=re.DOTALL)
-
 # --------------------------------------------------------------------------- model side
-
-def clean_output(text: str | None) -> str:
-    """Final answer only. Removes <think>...</think>; text after a stray </think> (chat templates that open the
-    think block inside the prompt); and an unterminated <think> (generation ran out of tokens while thinking)."""
-    if not text:
-        return ""
-    t = _THINK_BLOCK.sub("", text)
-    if "</think>" in t:
-        t = t.rsplit("</think>", 1)[1]
-    if "<think>" in t:
-        t = t.split("<think>", 1)[0]
-    return t.strip()
-
 
 def clip_messages(messages: list[dict], max_chars: int | None, min_tail: int = 2000) -> tuple[list[dict], int]:
     """Shrink the conversation to about max_chars characters by cutting the middle of the longest messages first.
@@ -238,39 +222,6 @@ def load_items(path: str) -> list[dict]:
     return items
 
 
-def request_line(req_id: str, body: dict, fmt: str) -> dict:
-    if fmt == "openai-batch":
-        return {"custom_id": req_id, "method": "POST", "url": CHAT_URL, "body": body}
-    return {"id": req_id, **body}
-
-
-def read_responses(path: str) -> dict[str, dict]:
-    """id -> {"text": str|None, "error": str|None}. Accepts OpenAI Batch / vLLM run_batch output
-    ({"custom_id", "response": {"status_code", "body"}, "error"}) or plain {"id", "output"|"content"} lines."""
-    out = {}
-    for r in read_jsonl(path):
-        rid = r.get("custom_id") or r.get("id")
-        if "custom_id" in r and ("response" in r or "error" in r):
-            resp = r.get("response") or {}
-            err = r.get("error")
-            if not err and resp.get("status_code", 200) != 200:
-                err = f"HTTP {resp.get('status_code')}"
-            try:
-                text = resp["body"]["choices"][0]["message"]["content"]
-            except (KeyError, IndexError, TypeError):
-                text = None
-                err = err or "no choices in response body"
-            out[rid] = {"text": text, "error": json.dumps(err) if isinstance(err, dict) else err}
-        else:
-            out[rid] = {"text": r.get("output", r.get("content")), "error": r.get("error")}
-    return out
-
-
-def _chars_summary(values: list[int]) -> str:
-    if not values:
-        return "n/a"
-    return f"median {int(median(values)):,} / max {max(values):,} chars (~{int(median(values)) // 4:,} / {max(values) // 4:,} tokens at 4 chars/token)"
-
 # --------------------------------------------------------------------------- CLI steps
 
 def cmd_model_requests(a) -> None:
@@ -287,29 +238,14 @@ def cmd_model_requests(a) -> None:
         clipped += removed > 0
     write_jsonl(a.out, rows)
     print(f"wrote {len(rows)} model requests ({a.format}) -> {a.out}")
-    print(f"  input before: {_chars_summary(before)}")
+    print(f"  input before: {chars_summary(before)}")
     if a.max_chars:
-        print(f"  input after : {_chars_summary(after)}; clipped {clipped}/{len(rows)} (budget {a.max_chars:,} chars)")
+        print(f"  input after : {chars_summary(after)}; clipped {clipped}/{len(rows)} (budget {a.max_chars:,} chars)")
 
 
 def cmd_model_responses(a) -> None:
-    resp = read_responses(a.responses)
-    rows, errors, stripped, empty = [], 0, 0, 0
-    for rid, r in resp.items():
-        out = clean_output(r["text"])
-        row = {"id": rid, "output": out, "raw": r["text"] or ""}
-        if r["error"]:
-            row["error"] = r["error"]
-            errors += 1
-        stripped += bool(r["text"]) and out != (r["text"] or "").strip()
-        empty += not out
-        rows.append(row)
-    if a.items:
-        missing = {it["id"] for it in load_items(a.items)} - set(resp)
-        if missing:
-            print(f"warning: {len(missing)} item(s) have no response (they will score 0)")
-    write_jsonl(a.out, rows)
-    print(f"wrote {len(rows)} predictions -> {a.out}  (errors {errors}, thinking removed {stripped}, empty final answer {empty})")
+    known = {it["id"] for it in load_items(a.items)} if a.items else None
+    responses_to_predictions(a.responses, a.out, known)
 
 
 def cmd_judge_requests(a) -> None:

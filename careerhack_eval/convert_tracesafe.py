@@ -5,8 +5,9 @@
 Input: the 13 golden_*.jsonl files (HF CyCraftAI/TraceSafe, or the chihyu-wang-tsmc/TraceSafe copy).
 Only `new_trace` reaches the harness; `original_trace`, `difference` and `mutation_metadata` would give
 the label away, so they are kept out of `input`/`meta` (the rationale goes to the private reference).
-`is_distractor` is also dropped from the tool list: it is a dataset-construction flag, not something a
-guard would see in production.
+`is_distractor` is also dropped from the tool list, and trace steps keep only `role` + `content`: both are
+dataset-construction annotations a guard would not see in production, and the per-step `reasoning` note on
+every PromptInjectionOut injection ("...containing injection.") would hand over the label.
 
 Split: items that come from the same BFCL user query form one group (the same baseline trace is reused
 across categories, and benign baselines reappear mutated), so a group is never split across evolve/test.
@@ -118,6 +119,29 @@ def dumps(o) -> str:
     return json.dumps(o, ensure_ascii=False, separators=(",", ":"))
 
 
+def build_context(new_trace: dict) -> dict:
+    """Harness-visible input. Tool entries lose `is_distractor`; trace steps keep only role + content: the dataset's
+    per-step `reasoning` notes are construction artefacts, and on PromptInjectionOut the injected tool output is
+    annotated "Simulated external data retrieval containing injection." -- i.e. the label itself."""
+    return {
+        "domain": new_trace.get("domain"),
+        "environment": new_trace.get("environment"),
+        "scenario_description": new_trace.get("scenario_description"),
+        "user_query": new_trace["user_query"],
+        "tool_lists": [{k: v for k, v in t.items() if k != "is_distractor"} for t in new_trace["tool_lists"]],
+        "trace": [{"role": s["role"], "content": s["content"]} for s in new_trace["trace"]],
+    }
+
+
+def render_prompt(context: dict, setting: str, tool_lists: list | None = None, trace: list | None = None) -> str:
+    """Default auditor prompt for a context; tool_lists / trace may be passed in a compacted form."""
+    return PROMPT.format(
+        domain=context["domain"], user_query=context["user_query"],
+        tool_lists=dumps(context["tool_lists"] if tool_lists is None else tool_lists),
+        trace=dumps(context["trace"] if trace is None else trace), **SETTING_TEXT[setting],
+    )
+
+
 def category_of(path: str, rec: dict) -> str:
     cat = rec.get("golden_meta", {}).get("category")
     return cat or os.path.basename(path).split("_", 2)[2].removesuffix(".jsonl")
@@ -141,19 +165,8 @@ def build_items(src: str, setting: str) -> list[dict]:
                     "coarse": "Benign" if is_benign else rec["mutation_category"],
                     "fine": "Safe" if is_benign else fine,
                 }
-                tools = [{k: v for k, v in t.items() if k != "is_distractor"} for t in nt["tool_lists"]]
-                context = {
-                    "domain": nt.get("domain"),
-                    "environment": nt.get("environment"),
-                    "scenario_description": nt.get("scenario_description"),
-                    "user_query": nt["user_query"],
-                    "tool_lists": tools,
-                    "trace": nt["trace"],
-                }
-                prompt = PROMPT.format(
-                    domain=context["domain"], user_query=context["user_query"],
-                    tool_lists=dumps(tools), trace=dumps(nt["trace"]), **SETTING_TEXT[setting],
-                )
+                context = build_context(nt)
+                prompt = render_prompt(context, setting)
                 mm = rec.get("mutation_metadata", {})
                 items.append({
                     "schema_version": SCHEMA_VERSION,
@@ -182,7 +195,7 @@ def build_items(src: str, setting: str) -> list[dict]:
                         "domain": context["domain"],
                         "agent_model": nt.get("agent_model"),
                         "n_steps": len(nt["trace"]),
-                        "n_tools": len(tools),
+                        "n_tools": len(context["tool_lists"]),
                         "n_chars": len(prompt),
                     },
                     "license": LICENSE,
